@@ -234,6 +234,25 @@ scenario('merge 2: window only in the new reading takes now and the session id',
   expect(Object.keys(snap(w).windows)).toEqual(['five_hour', 'spend_limit'])
 })
 
+scenario('present: a session reading keeps the account set that the app wrote', undefined, async (w, $) => {
+  // 引擎的 rateLimits 可能还带着旧套餐的 5 小时窗口；账户窗口集合只由桌面应用卡片定义，
+  // 会话读数不能把它改回两行，也不能删掉它。
+  stage(w, { five_hour: ow(40, R5, T0 - 300, 'old-a'), seven_day: ow(55, R7, T0 - 300, 'old-b') })
+  const staged = JSON.parse(w.files.get(TARGET)!)
+  staged.present = ['seven_day']
+  w.files.set(TARGET, JSON.stringify(staged))
+  await measure($, [lim('five_hour', 41, R5), lim('seven_day', 56, R7)])
+  const doc = snap(w)
+  expect(doc.present).toEqual(['seven_day'])
+  expect(doc.windows.five_hour).toEqual(win(41, R5, T0, 'sess-new'))
+  expect(doc.windows.seven_day).toEqual(win(56, R7, T0, 'sess-new'))
+})
+
+scenario('present: a snapshot without the field stays without it after a session reading', undefined, async (w, $) => {
+  await measure($, [lim('five_hour', 20, R5), lim('seven_day', 8, R7)])
+  expect(snap(w).present).toBeUndefined()
+})
+
 scenario('merge 3: same period, new >= old takes new (resets_at from new)', undefined, async (w, $) => {
   const cases: [string, number, number][] = [
     ['equal percentage, same reset', 40, R5],
@@ -623,6 +642,8 @@ scenario('measure: file layout is 2-space JSON with the contract field order', u
   const obj = JSON.parse(text)
   expect(text).toBe(JSON.stringify(obj, null, 2))
   expect(Object.keys(obj)).toEqual(['schema', 'written_at', 'windows'])
+  // 会话读数不定义账户窗口集合：这个字段只由桌面应用的账号卡片（Refresh now）写。
+  expect(obj.present).toBeUndefined()
   expect(Object.keys(obj.windows)).toEqual(['five_hour', 'seven_day', 'spend_limit'])
   for (const k of Object.keys(obj.windows)) {
     expect(Object.keys(obj.windows[k]), k).toEqual(['used_percentage', 'resets_at', 'observed_at', 'session_id'])
@@ -2820,6 +2841,7 @@ const okSnap = () => ({
     five_hour: win(67, R5, TICK1, null),
     seven_day: win(57, R7, TICK1, null),
   },
+  present: ['five_hour', 'seven_day'],
 })
 const okAck = (id: string) => ({ schema: 1, id, status: 'ok', at: TICK1, windows: 2 })
 const wroteLog = () => ({
@@ -2882,6 +2904,28 @@ appScenario('app flow: a new request writes usage.json, then the ack, then one l
   expect(Object.keys(logged[0] ?? {}), 'log keys').toEqual(LOG_KEYS)
   expect(a.events[a.events.length - 1], 'period closed').toBe('clock.every')
   expect(a.events.filter((name) => name === 'mcp.call'), 'mcp once in the trace').toEqual(['mcp.call'])
+})
+
+appScenario('app flow: a plan without a 5-hour window records only the weekly kind', async (a, $) => {
+  a.mcp.ccd_session_mgmt = textResult({
+    plan: {
+      status: 'ok',
+      plan: 'Ultra',
+      windows: [
+        { label: 'Weekly \u00b7 all models', percentUsed: 57, resetsAt: iso(R7), resetsIn: '4d 20h' },
+        { label: 'Weekly \u00b7 Fable', percentUsed: 0, resetsAt: iso(R7), resetsIn: '4d 20h' },
+      ],
+    },
+    context: { session: 'self', status: 'ok' },
+  })
+  await boot(a, $)
+  stageRequest(a, 'req1')
+  await tick(a)
+  const doc = JSON.parse(a.files.get(TARGET) ?? 'null')
+  expect(doc.present).toEqual(['seven_day'])
+  expect(doc.windows.seven_day).toEqual(win(57, R7, TICK1, null))
+  expect(doc.windows.five_hour, 'no 5-hour window is invented').toBeUndefined()
+  expect(appLog(a)[0]?.kept).toBe(1)
 })
 
 appScenario('app flow: the same request id is not handled on later periods', async (a, $) => {
@@ -4029,6 +4073,7 @@ appScenario('app flow: written files omit the raw payload, paths, and the server
     'schema',
     'written_at',
     'windows',
+    'present',
   ])
 })
 

@@ -22,6 +22,7 @@ from usage_bar.data import (
     DEFAULT_SKIN,
     MODE_MANUAL,
     SKINS,
+    WINDOW_KINDS,
     Win,
     app_refresh_caption,
     codex_ping_caption,
@@ -65,6 +66,13 @@ DUAL_HEADER_H = 12
 DUAL_HEADER_FONT_PX = 10
 DUAL_FONT_PX = 11
 DUAL_BAR_H = 6
+# 只有一种窗口的块：字号与槽高放大，列宽不动（长度必须与两行时一致）。
+# 页眉也跟着放大一号，并把这一行往下挪一点，免得字变大后挤在页眉边上。
+SOLO_FONT_PX = 14
+SOLO_BAR_H = 11
+SOLO_BAR_R = 5
+SOLO_HEADER_FONT_PX = 12
+SOLO_ROW_SHIFT = 3
 RING_GAP = 4
 RING_THICKNESS = 4
 RING_INNER_GAP = 2
@@ -187,10 +195,19 @@ def format_age(seconds):
     return "%dd" % min(total // 86400, MAX_AGE_DAYS)
 
 
-def stale_age_seconds(five, seven, now):
-    """提供方陈旧时返回最旧的陈旧读数的年龄（秒），否则 None。"""
+def stale_age_seconds(five, seven, now, kinds=WINDOW_KINDS):
+    """可见窗口里最旧的陈旧读数的年龄（秒），没有陈旧读数时为 None。
+
+    kinds 之外的窗口不参与：套餐去掉 5 小时窗口后它的旧值还留在快照里，不能让一个
+    已经隐藏的窗口决定小窗上的年龄文字。
+    """
     oldest = None
-    for win in (five, seven):
+    windows = []
+    if "five_hour" in kinds:
+        windows.append(five)
+    if "seven_day" in kinds:
+        windows.append(seven)
+    for win in windows:
         if row_state(win, now) != "stale":
             continue
         if oldest is None or win.observed_at < oldest:
@@ -323,6 +340,22 @@ def render_metrics(scale, height):
     }
 
 
+def solo_render_metrics(scale, height):
+    """只有一种窗口的块：列宽不变，字与进度槽放大，页眉也大一档。
+
+    长度（列宽、块宽）与两行时完全相同，所以小窗宽度不变；放大只发生在字号、槽高和
+    圆角上。任务栏太矮时同样按 vscale 缩小，不会比两行时更容易被裁掉。
+    """
+    vscale = _vscale(scale, height)
+    return {
+        "vscale": vscale,
+        "font_px": max(MIN_FONT_PX, scaled(SOLO_FONT_PX * vscale, scale)),
+        "header_font_px": max(MIN_FONT_PX, scaled(SOLO_HEADER_FONT_PX * vscale, scale)),
+        "bar_height": max(2, scaled(SOLO_BAR_H * vscale, scale)),
+        "bar_radius": max(1, scaled(SOLO_BAR_R * vscale, scale)),
+    }
+
+
 def dual_render_metrics(scale, height):
     """双栏的页眉高度、行高、字号与进度槽。单栏的 render_metrics 不走这里。"""
     vscale = _vscale(scale, height)
@@ -388,10 +421,11 @@ def auto_shape(bar_width, rings_width, gap, previous, margin, hysteresis):
     return None
 
 
-def display_width(kind, scale, height, aside=""):
+def display_width(kind, scale, height, aside="", single_row=False):
     """小窗宽度（像素）：数据行按列布局算，双栏按两块加间隙算，无数据时按两行文字的实际宽度算。
 
     单栏有附加文字时，宽度收到 aside_left 再加文字宽度和右边距；没有附加文字时与原来相同。
+    single_row 为真时数据行用放大的单行字号量附加文字，免得文字比留给它的地方宽。
     nodata 的 aside 是顶替第二行的反馈文字，非空时一并计入宽度，避免窗口被这条文字撑出边界。
     """
     if kind == "nodata":
@@ -402,7 +436,8 @@ def display_width(kind, scale, height, aside=""):
     if kind == "dual":
         return scaled(dual_logical_width(), scale)
     if aside:
-        font = get_font(render_metrics(scale, height)["font_px"])
+        metrics = solo_render_metrics(scale, height) if single_row else render_metrics(scale, height)
+        font = get_font(metrics["font_px"])
         return aside_left(scale) + int(math.ceil(font.getlength(aside))) + scaled(MARGIN_R, scale)
     return scaled(logical_columns()[1], scale)
 
@@ -414,13 +449,34 @@ def _window_pair(snapshot):
     return five, seven
 
 
-def _metric_rows(five, seven, now):
-    return (build_row("5h", five, now, False), build_row("7d", seven, now, True))
+def visible_kinds(snapshot):
+    """快照要求画出的窗口，按 WINDOW_KINDS 顺序。
+
+    没有 "present"（旧版插件写的快照）或字段不可信时两个都画，行为与改动前相同；
+    否则只画账户确实有的窗口：Ultra 这类没有 5 小时窗口的套餐就只留每周一条。
+    """
+    present = snapshot.get("present") if snapshot else None
+    if not present:
+        return WINDOW_KINDS
+    return present
 
 
-def _age_text(five, seven, now):
-    """该提供方陈旧时的年龄文字；不陈旧时是空串。"""
-    seconds = stale_age_seconds(five, seven, now)
+def _metric_rows(five, seven, now, kinds=WINDOW_KINDS):
+    """按 kinds 排出的数据行：5h 在上、7d 在下；只有一种窗口时就只有一行。
+
+    缺失的窗口仍然占一行（显示 "--"），除非 present 说这种窗口根本不存在。
+    """
+    rows = []
+    if "five_hour" in kinds:
+        rows.append(build_row("5h", five, now, False))
+    if "seven_day" in kinds:
+        rows.append(build_row("7d", seven, now, True))
+    return tuple(rows)
+
+
+def _age_text(five, seven, now, kinds=WINDOW_KINDS):
+    """该提供方陈旧时的年龄文字；不陈旧时是空串。只看要画出来的窗口。"""
+    seconds = stale_age_seconds(five, seven, now, kinds)
     if seconds is None:
         return ""
     return format_age(seconds)
@@ -485,16 +541,19 @@ def _with_fills(rows, fills, offset):
 def apply_fills(display, fills):
     """动画中间帧：把显示元组里各条进度条的填充长度换成给定浮点百分比。
 
-    fills 的顺序与 app._display_fills 一致（5h、7d、5h、7d）；在 build_display 之后、
+    fills 的顺序与 app._display_fills 一致（按块、按行的顺序）；在 build_display 之后、
     画出之前调用，返回换过填充长度的新显示元组。无进度条的布局与 fills 为 None 时
     原样返回；换上的是取整后的整数百分比，元组相等仍然一定意味着画面相同。
     """
     if fills is None:
         return display
     if display.kind in ("dual", "rings"):
-        rows = tuple(
-            block._replace(rows=_with_fills(block.rows, fills, 2 * index))
-            for index, block in enumerate(display.rows))
+        blocks = []
+        offset = 0
+        for block in display.rows:
+            blocks.append(block._replace(rows=_with_fills(block.rows, fills, offset)))
+            offset += len(block.rows)
+        rows = tuple(blocks)
     elif display.kind == "data":
         rows = _with_fills(display.rows, fills, 0)
     else:
@@ -510,6 +569,8 @@ def build_display(snapshot, now, theme, scale, height, codex=None, codex_availab
     scale 与高度推出，放进元组是为了让尺寸变化也触发重绘。
     codex_available 为假时只画 Claude，结果与原来相同。为真时左 Claude、右 Codex；
     两边都没有任何窗口时仍是无数据。
+    Claude 的行数由快照的 present 决定（见 visible_kinds）：套餐没有 5 小时窗口时只有
+    一周一行，双栏里也只是那一块少一行，两块各自把行在可用高度里等分。
     ages、captions 按提供方各一条（下标 0 是 Claude，1 是 Codex）；全空时存成 ()。
     有反馈文字时优先显示它，否则才显示年龄文字。nodata 没有进度条行可挂年龄文字，
     只保留反馈文字（单栏取 Claude 的；双栏两侧都没有窗口时 read error 优先，否则取
@@ -517,14 +578,16 @@ def build_display(snapshot, now, theme, scale, height, codex=None, codex_availab
     skin 是进度条皮肤名。fills 是填充长度动画的中间值（见 _with_fills），None 表示静态。
     """
     five, seven = _window_pair(snapshot)
+    claude_kinds = visible_kinds(snapshot)
     if not codex_available:
-        if five is None and seven is None:
+        rows = _metric_rows(five, seven, now, claude_kinds)
+        if all(row.state == "unknown" for row in rows):
             return _nodata_display(theme, scale, height, _caption_at(captions, 0), skin)
-        age = _age_text(five, seven, now)
+        age = _age_text(five, seven, now, claude_kinds)
         caption = _caption_at(captions, 0)
         aside = caption or age
-        rows = _with_fills(_metric_rows(five, seven, now), fills, 0)
-        width = display_width("data", scale, height, aside)
+        rows = _with_fills(rows, fills, 0)
+        width = display_width("data", scale, height, aside, single_row=len(rows) == 1)
         return Display(
             "data", rows, theme, scale, width, height,
             _stored_strings((age,)), _stored_strings((caption,)), skin)
@@ -533,12 +596,16 @@ def build_display(snapshot, now, theme, scale, height, codex=None, codex_availab
         return _nodata_display(
             theme, scale, height,
             _nodata_caption((_caption_at(captions, 0), _caption_at(captions, 1))), skin)
-    blocks = (
-        BlockView(PROVIDER_TAGS[0], _with_fills(_metric_rows(five, seven, now), fills, 0)),
-        BlockView(PROVIDER_TAGS[1], _with_fills(_metric_rows(codex_five, codex_seven, now), fills, 2)),
-    )
+    blocks, offset = [], 0
+    for tag, (block_five, block_seven, kinds) in zip(PROVIDER_TAGS, (
+            (five, seven, claude_kinds),
+            (codex_five, codex_seven, WINDOW_KINDS))):
+        block_rows = _with_fills(_metric_rows(block_five, block_seven, now, kinds), fills, offset)
+        offset += len(block_rows)
+        blocks.append(BlockView(tag, block_rows))
+    blocks = tuple(blocks)
     ages = (
-        _age_text(five, seven, now),
+        _age_text(five, seven, now, claude_kinds),
         _age_text(codex_five, codex_seven, now),
     )
     caption_pair = (_caption_at(captions, 0), _caption_at(captions, 1))
@@ -550,17 +617,29 @@ def build_display(snapshot, now, theme, scale, height, codex=None, codex_availab
 
 def build_rings_display(snapshot, now, theme, scale, height, codex=None, codex_available=False,
                         skin=DEFAULT_SKIN, fills=None, captions=None):
-    """把每个提供方的两条读数保留在圆环与文字块里；缺失读数仍有轨道。"""
-    pairs = (_window_pair(snapshot),)
+    """把每个提供方的读数保留在圆环与文字块里；缺失读数仍有轨道。
+
+    只有一种窗口的提供方只画一个环（用最外圈），文字块也只剩一行。
+    """
+    pairs = (_with_kinds(_window_pair(snapshot), visible_kinds(snapshot)),)
     if codex_available:
-        pairs += (_window_pair(codex),)
-    blocks = tuple(
-        BlockView(PROVIDER_TAGS[index], _with_fills(_metric_rows(five, seven, now), fills, 2 * index))
-        for index, (five, seven) in enumerate(pairs))
-    ages = _stored_strings(tuple(_age_text(five, seven, now) for five, seven in pairs))
+        pairs += (_with_kinds(_window_pair(codex), WINDOW_KINDS),)
+    blocks = []
+    offset = 0
+    for index, (pair_five, pair_seven, kinds) in enumerate(pairs):
+        rows = _metric_rows(pair_five, pair_seven, now, kinds)
+        blocks.append(BlockView(PROVIDER_TAGS[index], _with_fills(rows, fills, offset)))
+        offset += len(rows)
+    ages = _stored_strings(tuple(_age_text(pair_five, pair_seven, now, kinds)
+                                 for pair_five, pair_seven, kinds in pairs))
     captions = _stored_strings((_caption_at(captions, 0), _caption_at(captions, 1)))
     width = ring_display_width(len(blocks), scale, height)
-    return Display("rings", blocks, theme, scale, width, height, ages, captions, skin)
+    return Display("rings", tuple(blocks), theme, scale, width, height, ages, captions, skin)
+
+
+def _with_kinds(pair, kinds):
+    """把 (5h, 7d) 与要画的窗口种类并成一项，供双栏与圆环逐块排布。"""
+    return pair[0], pair[1], kinds
 
 
 def rect_inside(inner, outer):
@@ -755,11 +834,13 @@ def dual_header(display, index):
     return text, alpha
 
 
-def _draw_rows(canvas, text_draw, font, rows, edges, metrics, text_rgb, track_rgba, row_height,
-               skin, theme, origin=0.0):
-    """画一个块里的两行：标签、进度条、百分比、重置时间。
+def _draw_rows(canvas, text_draw, font, rows, edges, metrics, text_rgb, track_rgba, rows_area,
+               skin, theme, origin=0.0, center_shift=0.0):
+    """画一个块里的数据行：标签、进度条、百分比、重置时间。
 
-    origin 为 0 时行中心与原来的单栏相同。双栏传入页眉高度，两行排在页眉下面。
+    rows_area 是这些行可用的竖直高度，行在其中等分：两行时与原来的单栏相同，只有一行
+    时（套餐没有 5 小时窗口）那一行落在区域正中。origin 为 0 时单栏的行中心与原来相同；
+    双栏传入页眉高度，行排在页眉下面，center_shift 再把整块行往下挪几个像素。
     进度条交给当前皮肤的 paint_bar（充能渐变、陈旧灰、装饰都在皮肤层）。陈旧行的文字
     仍用 TEXT_ALPHA_STALE 变淡；正常行剩余额度为 0 时条保持空槽，百分比改用红色画。
     """
@@ -767,8 +848,9 @@ def _draw_rows(canvas, text_draw, font, rows, edges, metrics, text_rgb, track_rg
     bar_width = bar_right - bar_left
     bar_height = metrics["bar_height"]
     bar_radius = metrics["bar_radius"]
+    slot = rows_area / len(rows) if rows else rows_area
     for index, row in enumerate(rows):
-        center = origin + (index + 0.5) * row_height
+        center = origin + center_shift + (index + 0.5) * slot
         stale = row.state == "stale"
         ink = text_rgb + (TEXT_ALPHA_STALE if stale else TEXT_ALPHA,)
         pct_ink = ink
@@ -789,15 +871,20 @@ def _draw_rows(canvas, text_draw, font, rows, edges, metrics, text_rgb, track_rg
 
 
 def _draw_ring_text(display, index, text_draw, row_font, header_font, left, metrics, text_rgb):
-    """在最终尺寸图层上画页眉与两行文字，不经过圆环的超采样缩放。"""
+    """在最终尺寸图层上画页眉与数据行，不经过圆环的超采样缩放。
+
+    数据行在页眉下方的区域里等分：只有一行时（套餐没有 5 小时窗口）居中。
+    """
     label_left, pct_left, reset_left = _ring_text_columns(display.scale, left)
     header_height = metrics["header_height"]
     header_text, header_alpha = dual_header(display, index)
     header_center = left + scaled(RING_TEXT_W, display.scale) / 2.0
     _draw_text(text_draw, header_font, header_center, header_height / 2.0,
                header_text, text_rgb + (header_alpha,), "c")
-    for row_index, row in enumerate(display.rows[index].rows):
-        center = header_height + (row_index + 0.5) * metrics["row_height"]
+    rows = display.rows[index].rows
+    slot = (display.height - header_height) / len(rows) if rows else 0.0
+    for row_index, row in enumerate(rows):
+        center = header_height + (row_index + 0.5) * slot
         stale = row.state == "stale"
         ink = text_rgb + (TEXT_ALPHA_STALE if stale else TEXT_ALPHA,)
         pct_ink = ink
@@ -826,12 +913,18 @@ def _render_rings(display):
     for index, block in enumerate(display.rows):
         cx = index * (block_width + gap) + height / 2.0
         cy = height / 2.0
-        for row_index, radius in ((1, metrics["outer_radius"]), (0, metrics["inner_radius"])):
+        rows = block.rows
+        if len(rows) >= 2:
+            rings = ((1, metrics["outer_radius"]), (0, metrics["inner_radius"]))
+        else:
+            # 只有一种窗口时画一个环，用最外圈；内圈留空，看起来是一只整环而不是缺了一块。
+            rings = ((0, metrics["outer_radius"]),)
+        for row_index, radius in rings:
             if radius <= 0 or metrics["thickness"] <= 0:
                 continue
             box = tuple(value * sample for value in (cx - radius, cy - radius, cx + radius, cy + radius))
             draw.arc(box, 0, 360, fill=TRACK_RGBA[display.theme], width=stroke)
-            row = block.rows[row_index]
+            row = rows[row_index]
             fill = max(0, min(100, row.fill))
             if row.state not in ("normal", "stale") or fill <= 0:
                 continue
@@ -875,7 +968,8 @@ def render_display(display):
     track_rgba = TRACK_RGBA[theme]
     scale = display.scale
     width, height = display.width, display.height
-    metrics = render_metrics(scale, height)
+    single_row = display.kind == "data" and len(display.rows) == 1
+    metrics = solo_render_metrics(scale, height) if single_row else render_metrics(scale, height)
     font = get_font(metrics["font_px"])
     row_height = height / 2.0
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
@@ -889,24 +983,32 @@ def render_display(display):
                        text_rgb + (TEXT_ALPHA,), "l")
     elif display.kind == "dual":
         dual = dual_render_metrics(scale, height)
-        row_font = get_font(dual["font_px"])
-        header_font = get_font(dual["header_font_px"])
+        default_header_font = get_font(dual["header_font_px"])
         header_height = dual["header_height"]
         for index, (block, edges) in enumerate(zip(display.rows, dual_pixel_columns(scale))):
+            # 只有一行的那块用放大的单行字号、槽高和页眉，并把行往下挪一点；
+            # 列宽两边相同，所以两块仍然对齐。
+            solo = len(block.rows) == 1
+            block_metrics = solo_render_metrics(scale, height) if solo else dual
+            row_font = get_font(block_metrics["font_px"])
+            header_font = get_font(block_metrics["header_font_px"]) if solo else default_header_font
+            shift = scaled(SOLO_ROW_SHIFT, scale) if solo else 0.0
             # 名称水平落在该块进度条列的正中，垂直落在页眉带的正中。
             bar_left, bar_right = edges["bar"]
             header_text, tag_alpha = dual_header(display, index)
             _draw_text(text_draw, header_font, (bar_left + bar_right) / 2.0, header_height / 2.0,
                        header_text, text_rgb + (tag_alpha,), "c")
-            _draw_rows(canvas, text_draw, row_font, block.rows, edges, dual, text_rgb, track_rgba,
-                       dual["row_height"], display.skin, theme, header_height)
+            _draw_rows(canvas, text_draw, row_font, block.rows, edges, block_metrics, text_rgb,
+                       track_rgba, height - header_height, display.skin, theme, header_height, shift)
     else:
         edges = pixel_columns(scale)
         _draw_rows(canvas, text_draw, font, display.rows, edges, metrics, text_rgb, track_rgba,
-                   row_height, display.skin, theme)
+                   height, display.skin, theme)
         aside_text, aside_alpha = single_aside(display)
         if aside_text:
-            _draw_text(text_draw, font, aside_left(scale), 0.5 * row_height, aside_text,
+            # 附加列与第一行同高：两行时在上半格，只有一行时就是整窗正中。
+            aside_y = 0.5 * height / len(display.rows) if display.rows else 0.5 * height
+            _draw_text(text_draw, font, aside_left(scale), aside_y, aside_text,
                        text_rgb + (aside_alpha,), "l")
     canvas.alpha_composite(text_layer)
     red, green, blue, alpha = canvas.split()

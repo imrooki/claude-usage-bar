@@ -20,6 +20,11 @@
 //    fs 现在碰四个文件，本插件写三个（用量快照、事件日志、确认），读一个（小窗写的刷新请求）：
 //    <dataDir>/<SNAPSHOT_FILE>（用量快照）、<dataDir>/<EVENTS_FILE>（事件日志）、
 //    <dataDir>/<REQUEST_FILE>（小窗写的刷新请求，只读）、<dataDir>/<ACK_FILE>（确认，本插件写）。
+//    用量快照除 schema、written_at、windows 外还带一个 present 数组：账户当前有哪几种窗口
+//    （按 KINDS 顺序）。它只由桌面应用的账号卡片定义，也就是只在 Refresh now 时更新；会话读数的
+//    rateLimits 可能还带着旧套餐的窗口，不能让它来回改这个字段。合并只增不删，套餐去掉 5 小时
+//    窗口后旧值仍留在 windows 里，小窗靠 present 决定画哪几行；present 缺失时（旧版插件写的快照）
+//    小窗两种窗口都画。
 //    不碰进程、模型、提示、工具、子代理、命令、界面、store、state、网络，
 //    不读写凭证、环境变量、设置文件。
 //    读进来的文本先看长度再 JSON.parse：用量快照超过 MAX_SNAPSHOT_CHARS、事件日志超过 MAX_EVENTS_CHARS、
@@ -291,6 +296,22 @@ const readStored = (text: unknown): Windows<Stored> => {
     out[kind] = stored(used, resets, finite(w.observed_at) ?? fallbackObserved, clip(w.session_id))
   }
   return out
+}
+
+// 旧快照里已有的 present（账户当前有哪些窗口）。缺失、不是数组、含未知 kind 或重复项时返回 null：
+// 与读窗口一样，坏数据当作没有，下一次 Refresh now 会重写。
+const readPresent = (text: unknown): Kind[] | null => {
+  const obj = parseJson(text, MAX_SNAPSHOT_CHARS)
+  if (!isRecord(obj) || obj.schema !== 1) return null
+  const list = obj.present
+  if (!Array.isArray(list) || list.length === 0) return null
+  const seen: Kind[] = []
+  for (const item of list) {
+    if (!isKind(item) || seen.includes(item)) return null
+    seen.push(item)
+  }
+  // 顺序固定回 KINDS，文件里的顺序不影响小窗。
+  return KINDS.filter((kind) => seen.includes(kind))
 }
 
 // 同一周期内 merge 的决定：用量只增不减，更小的是旧数；相等时取新，用来刷新 observed_at。
@@ -567,6 +588,7 @@ const writeMerged = async (
   now: number,
   sessionId: string | null,
   mergeFn: typeof merge,
+  present: Kind[] | null,
 ): Promise<{ held: Kind[]; failed: false } | { held: Kind[]; failed: true; err: unknown }> => {
   let existing: unknown = null
   try {
@@ -575,8 +597,14 @@ const writeMerged = async (
     // 不存在或读不了：当作没有已有快照。
   }
   const merged = mergeFn(readStored(existing), fresh, now, sessionId)
+  // present 只由桌面应用的账号卡片定义（点 Refresh now 时才问它）。会话读数的 rateLimits
+  // 可能还带着旧套餐的窗口，两个源各自写会让小窗在单行和两行之间来回跳，所以这里只沿用旧值。
+  // null 表示这次不定义：旧快照里有就照抄，没有就不写（旧版小窗两种窗口都画）。
+  const keptPresent = present === null ? readPresent(existing) : present
+  const doc: Record<string, unknown> = { schema: 1, written_at: now, windows: merged.windows }
+  if (keptPresent !== null && keptPresent.length > 0) doc.present = keptPresent
   try {
-    await $.fs.write(target, JSON.stringify({ schema: 1, written_at: now, windows: merged.windows }, null, 2))
+    await $.fs.write(target, JSON.stringify(doc, null, 2))
   } catch (err) {
     return { held: merged.held, failed: true, err }
   }
@@ -598,7 +626,7 @@ const feed = async ($: EngineInterface, target: string, list: unknown): Promise<
   const nowMs = await readNow($)
   if (nowMs === null) return outcome({ n, kinds, kept, drops, why: 'bad_clock' })
   const sessionId = await readSid($)
-  const written = await writeMerged($, target, fresh, nowMs / 1000, sessionId, merge)
+  const written = await writeMerged($, target, fresh, nowMs / 1000, sessionId, merge, null)
   if (written.failed) {
     return outcome({
       n,
@@ -827,7 +855,10 @@ const refreshFromApp = async (
   }
   // 会话 id 只进事件日志，不写进快照：账号读数不属于任何一个会话（见 mergeApp）。
   const sessionId = await readSid($)
-  const written = await writeMerged($, target, fresh, now, sessionId, mergeApp)
+  // 账号卡片就是"这个账户当前有哪些窗口"的定义：Ultra 这类没有 5 小时窗口的套餐，
+  // 卡片只列每周窗口，present 据此收窄；卡片列了两种就恢复两行。
+  const present = KINDS.filter((kind) => fresh[kind] !== undefined)
+  const written = await writeMerged($, target, fresh, now, sessionId, mergeApp, present)
   if (written.failed) {
     // usage.json 没写上就不写确认，避免小窗读到旧快照却以为已经刷新。
     return outcome({

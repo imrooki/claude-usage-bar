@@ -1204,6 +1204,10 @@ class WidgetApp:
             origin = self._anim_fills(now) or anim[2]
         else:
             origin = self._fills_shown
+        # 行数变了（套餐去掉 5 小时窗口时是两行变一行）：旧的长度序列配不上新的，直接换帧，
+        # 不然 zip 会把两条序列截到较短的那条，剩下的行停在旧长度上。
+        if origin is not None and len(origin) != len(targets):
+            origin = None
         if (origin is None or origin == targets or self.snapshot_override is not None
                 or self._flashing or not self.hwnd
                 or self.w32.animations_enabled() is not True):

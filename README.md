@@ -4,7 +4,7 @@
 
 **Claude and Codex usage, right on your Windows 11 taskbar.**
 
-A small transparent widget that keeps your **5-hour and weekly allowance remaining** in view, with reset times, compact rings, and an automatic layout that adapts to the space beside your system tray.
+A small transparent widget that keeps your **allowance remaining** in view — the 5-hour and weekly windows when your plan has both, the weekly one on its own when it does not — with reset times, compact rings, and an automatic layout that adapts to the space beside your system tray.
 
 ![Claude and Codex remaining allowance shown by the real widget renderer](docs/images/overview.png)
 
@@ -33,6 +33,8 @@ A small transparent widget that keeps your **5-hour and weekly allowance remaini
 | **Rings** | Double rings plus the provider name, percentages, and reset times in a smaller footprint. |
 
 **Percentages mean remaining, not used.** A full bar means plenty of allowance. The colour moves from green through teal, blue, and purple toward red as the allowance runs out. In Rings, the **inner ring is 5h** and the **outer ring is 7d**.
+
+**Plans without a 5-hour window** (for example Ultra) show only the weekly figure: one bar in Full bar, one ring in Rings. The widget follows the windows your account's usage card reports, so a plan change needs no setting — click **Refresh now** once afterwards.
 
 <details>
 <summary><strong>Progress-bar skins: Neon Minimal and Mecha Tech</strong></summary>

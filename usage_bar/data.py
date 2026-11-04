@@ -60,6 +60,10 @@ STYLE_LABELS = {
     STYLE_RINGS: "Rings",
 }
 
+# 快照里的窗口种类，顺序就是显示顺序：5 小时窗口在上，每周窗口在下。
+# 快照可以带一个可选的 "present" 字段，写明账户此刻确实有哪几种窗口（见 _parse_present）。
+WINDOW_KINDS = ("five_hour", "seven_day")
+
 MAX_SNAPSHOT_BYTES = 1024 * 1024
 
 LOG_MAX_BYTES = 64 * 1024
@@ -120,11 +124,32 @@ def _schema_is(doc, n):
     return not isinstance(schema, bool) and isinstance(schema, (int, float)) and schema == n
 
 
+def _parse_present(doc):
+    """快照里可选的 "present"：账户当前确实有哪几种窗口，返回按 WINDOW_KINDS 排序的元组。
+
+    缺失、不是列表、空列表、含未知窗口名或重复项时返回 None：写入方给的东西不可信时
+    宁可退回旧行为（两个窗口都照常显示），也不要凭半截信息把一行藏掉，更不能因为一个
+    拼错的名字就什么都不画。旧版插件不写这个字段，所以 None 是常态。
+    """
+    present = doc.get("present")
+    if not isinstance(present, list):
+        return None
+    seen = set()
+    for item in present:
+        if not isinstance(item, str) or item not in WINDOW_KINDS or item in seen:
+            return None
+        seen.add(item)
+    if not seen:
+        return None
+    return tuple(kind for kind in WINDOW_KINDS if kind in seen)
+
+
 def parse_snapshot(raw):
     """解析快照字节串，返回 (snapshot, reason)。
 
     snapshot 为 None 表示本次读取作废（调用方沿用上一次成功的数据），reason 给出
-    简短原因；成功时 snapshot 是 {"five_hour": Win|None, "seven_day": Win|None}。
+    简短原因；成功时 snapshot 是 {"five_hour": Win|None, "seven_day": Win|None}，
+    带 "present" 时再多一项元组，写明该画哪几种窗口（缺省表示两种都画）。
     写入方之一不是原子写，所以截断或半截内容只会落到 bad_json，不会抛异常。
     """
     if len(raw) > MAX_SNAPSHOT_BYTES:
@@ -142,8 +167,11 @@ def parse_snapshot(raw):
         return None, "bad_windows"
     written_at = _finite(doc.get("written_at"))
     snapshot = {}
-    for key in ("five_hour", "seven_day"):
+    for key in WINDOW_KINDS:
         snapshot[key] = _parse_window(windows.get(key), written_at)
+    present = _parse_present(doc)
+    if present is not None:
+        snapshot["present"] = present
     return snapshot, ""
 
 
@@ -160,7 +188,12 @@ def read_snapshot(path):
 
 
 class SnapshotReader:
-    """按 mtime/size 变化才重读；坏内容作废并沿用上一次成功的数据。"""
+    """按 mtime/size 变化才重读；坏内容作废并沿用上一次成功的数据。
+
+    快照不带 "present" 时沿用上一次读到的集合：旧版插件写的快照没有这个字段，那只是
+    "这个写入方不知道账户有哪些窗口"，不是"窗口没了"。真正变回两种窗口时，新插件会把
+    两种都写进 present，覆盖这里记住的值。
+    """
 
     def __init__(self, path):
         self.path = path
@@ -185,6 +218,10 @@ class SnapshotReader:
         self.last_reason = reason
         if snapshot is None:
             return False
+        if "present" not in snapshot and self.snapshot:
+            remembered = self.snapshot.get("present")
+            if remembered:
+                snapshot["present"] = remembered
         self._signature = signature
         changed = snapshot != self.snapshot
         self.snapshot = snapshot
@@ -392,10 +429,10 @@ def _snapshot_is_older(found, current, now=None):
 
 
 def _stamp_observed(snapshot, mtime):
-    """时间戳缺失时占位 0.0，读到文件后换成该文件的 mtime。"""
-    stamped = {}
-    for key in ("five_hour", "seven_day"):
-        win = snapshot[key]
+    """时间戳缺失时占位 0.0，读到文件后换成该文件的 mtime。其它键（present）原样保留。"""
+    stamped = dict(snapshot)
+    for key in WINDOW_KINDS:
+        win = stamped[key]
         if win is not None and win.observed_at == 0.0:
             win = win._replace(observed_at=mtime)
         stamped[key] = win

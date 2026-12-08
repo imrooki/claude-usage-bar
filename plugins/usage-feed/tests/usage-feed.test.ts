@@ -234,16 +234,16 @@ scenario('merge 2: window only in the new reading takes now and the session id',
   expect(Object.keys(snap(w).windows)).toEqual(['five_hour', 'spend_limit'])
 })
 
-scenario('present: a session reading keeps the account set that the app wrote', undefined, async (w, $) => {
-  // 引擎的 rateLimits 可能还带着旧套餐的 5 小时窗口；账户窗口集合只由桌面应用卡片定义，
-  // 会话读数不能把它改回两行，也不能删掉它。
+scenario('present: a session reading with a live 5-hour window widens the set the app wrote', undefined, async (w, $) => {
+  // 桌面应用写过只有每周窗口的 present。会话读数带着未到重置时刻的 five_hour（R5 晚于测试时钟 T0），
+  // 说明账户此刻有 5 小时窗口，present 把它加回来，顺序按 KINDS；窗口的合并结果不受影响。
   stage(w, { five_hour: ow(40, R5, T0 - 300, 'old-a'), seven_day: ow(55, R7, T0 - 300, 'old-b') })
   const staged = JSON.parse(w.files.get(TARGET)!)
   staged.present = ['seven_day']
   w.files.set(TARGET, JSON.stringify(staged))
   await measure($, [lim('five_hour', 41, R5), lim('seven_day', 56, R7)])
   const doc = snap(w)
-  expect(doc.present).toEqual(['seven_day'])
+  expect(doc.present).toEqual(['five_hour', 'seven_day'])
   expect(doc.windows.five_hour).toEqual(win(41, R5, T0, 'sess-new'))
   expect(doc.windows.seven_day).toEqual(win(56, R7, T0, 'sess-new'))
 })
@@ -251,6 +251,187 @@ scenario('present: a session reading keeps the account set that the app wrote', 
 scenario('present: a snapshot without the field stays without it after a session reading', undefined, async (w, $) => {
   await measure($, [lim('five_hour', 20, R5), lim('seven_day', 8, R7)])
   expect(snap(w).present).toBeUndefined()
+})
+
+scenario('present: a 5-hour window that resets one second after now is live', undefined, async (w, $) => {
+  // 严格大于：晚 1 秒算未到重置时刻；与下面"恰好等于 now 不放宽"的用例一起夹住这条边界。
+  stage(w, { seven_day: ow(55, R7, T0 - 300, 'old-b') })
+  w.files.set(TARGET, JSON.stringify({ ...JSON.parse(w.files.get(TARGET)!), present: ['seven_day'] }))
+  await measure($, [lim('five_hour', 41, T0 + 1), lim('seven_day', 56, R7)])
+  const doc = snap(w)
+  expect(doc.present).toEqual(['five_hour', 'seven_day'])
+  expect(doc.windows.five_hour).toEqual(win(41, T0 + 1, T0, 'sess-new'))
+})
+
+scenario('present: a session reading with only a live 5-hour window widens the set', undefined, async (w, $) => {
+  // 读数里没有 seven_day 也照样放宽：判据只看 five_hour；旧快照里的 seven_day 窗口原样留着。
+  stage(w, { seven_day: ow(55, R7, T0 - 300, 'old-b') })
+  w.files.set(TARGET, JSON.stringify({ ...JSON.parse(w.files.get(TARGET)!), present: ['seven_day'] }))
+  await measure($, [lim('five_hour', 41, R5)])
+  const doc = snap(w)
+  // 快照确实被重写过（旧快照写于 T0 - 1000）。
+  expect(doc.written_at).toBe(T0)
+  expect(doc.present).toEqual(['five_hour', 'seven_day'])
+  expect(doc.windows.five_hour).toEqual(win(41, R5, T0, 'sess-new'))
+  expect(doc.windows.seven_day).toEqual(win(55, R7, T0 - 300, 'old-b'))
+})
+
+scenario('present: an expired 5-hour window does not widen the set', undefined, async (w, $) => {
+  // 旧快照 windows 里留着套餐变更前的 five_hour（R5 还没到）。会话读数里的 five_hour 已过重置时刻，
+  // 或恰好在此刻重置，说明它是旧数；判据只看这次读数，不能借旧快照里的值放宽。
+  const cases: [string, number][] = [
+    ['reset 60 s before now', T0 - 60],
+    ['reset exactly at now', T0],
+  ]
+  for (const [label, resets] of cases) {
+    reset(w)
+    stage(w, { five_hour: ow(40, R5, T0 - 300, 'old-a'), seven_day: ow(55, R7, T0 - 300, 'old-b') })
+    w.files.set(TARGET, JSON.stringify({ ...JSON.parse(w.files.get(TARGET)!), present: ['seven_day'] }))
+    await measure($, [lim('five_hour', 41, resets), lim('seven_day', 56, R7)])
+    const doc = snap(w)
+    expect(doc.present, label).toEqual(['seven_day'])
+    // 快照确实被重写过（旧的 seven_day 是 55，写于 T0 - 300）。
+    expect(doc.windows.seven_day, label).toEqual(win(56, R7, T0, 'sess-new'))
+  }
+})
+
+scenario('present: a session reading without a 5-hour window leaves the set as it was', undefined, async (w, $) => {
+  // 旧快照 windows 里的 five_hour（R5 还没到）是套餐变更前的历史值，不能拿来放宽。
+  stage(w, { five_hour: ow(40, R5, T0 - 300, 'old-a'), seven_day: ow(55, R7, T0 - 300, 'old-b') })
+  w.files.set(TARGET, JSON.stringify({ ...JSON.parse(w.files.get(TARGET)!), present: ['seven_day'] }))
+  await measure($, [lim('seven_day', 56, R7)])
+  const doc = snap(w)
+  expect(doc.present).toEqual(['seven_day'])
+  expect(doc.windows.seven_day).toEqual(win(56, R7, T0, 'sess-new'))
+  expect(doc.windows.five_hour).toEqual(win(40, R5, T0 - 300, 'old-a'))
+})
+
+scenario('present: a session reading never narrows the set', undefined, async (w, $) => {
+  // 读数缺某个 kind、只带 spend_limit、或带着已过期的 five_hour，都不能把 present 里已有的 kind 删掉；
+  // 只有 five_hour 参与放宽，所以 present 只含 five_hour 时，带 seven_day 的读数也不改它。
+  const cases: [string, string[], unknown[]][] = [
+    ['only seven_day in the reading', ['five_hour', 'seven_day'], [lim('seven_day', 56, R7)]],
+    ['only spend_limit in the reading', ['five_hour', 'seven_day'], [lim('spend_limit', 9, R7)]],
+    ['expired five_hour in the reading', ['five_hour', 'seven_day'], [lim('five_hour', 41, T0 - 60), lim('seven_day', 56, R7)]],
+    ['a seven_day reading does not widen a set of only five_hour', ['five_hour'], [lim('seven_day', 56, R7)]],
+  ]
+  for (const [label, kept, reading] of cases) {
+    reset(w)
+    stage(w, { five_hour: ow(40, R5, T0 - 300, 'old-a'), seven_day: ow(55, R7, T0 - 300, 'old-b') })
+    w.files.set(TARGET, JSON.stringify({ ...JSON.parse(w.files.get(TARGET)!), present: kept }))
+    await measure($, reading)
+    const doc = snap(w)
+    expect(doc.present, label).toEqual(kept)
+    expect(doc.written_at, label).toBe(T0)
+  }
+})
+
+scenario('present: a stored snapshot without the field is not given one by a live 5-hour reading', undefined, async (w, $) => {
+  // 'present: a snapshot without the field stays without it after a session reading' 那条没有旧快照；
+  // 这一条是旧快照存在但没有 present 字段（旧版插件写的）。
+  stage(w, { five_hour: ow(40, R5, T0 - 300, 'old-a'), seven_day: ow(55, R7, T0 - 300, 'old-b') })
+  await measure($, [lim('five_hour', 41, R5), lim('seven_day', 56, R7)])
+  const doc = snap(w)
+  expect(doc.written_at).toBe(T0)
+  expect(doc.present).toBeUndefined()
+  expect(Object.keys(doc)).toEqual(['schema', 'written_at', 'windows'])
+})
+
+scenario('present: an invalid stored set counts as missing and is not created', undefined, async (w, $) => {
+  // readPresent 返回 null 的几种情形：与缺字段一样处理，即使这次读数带着未到重置时刻的 five_hour 也不创建。
+  const bad: [string, unknown][] = [
+    ['unknown kind', ['seven_day', 'bogus']],
+    ['duplicate kind', ['seven_day', 'seven_day']],
+    ['not an array', 'seven_day'],
+    ['empty array', []],
+    ['non-string item', ['seven_day', 7]],
+  ]
+  for (const [label, present] of bad) {
+    reset(w)
+    stage(w, { five_hour: ow(40, R5, T0 - 300, 'old-a'), seven_day: ow(55, R7, T0 - 300, 'old-b') })
+    w.files.set(TARGET, JSON.stringify({ ...JSON.parse(w.files.get(TARGET)!), present }))
+    await measure($, [lim('five_hour', 41, R5), lim('seven_day', 56, R7)])
+    const doc = snap(w)
+    expect(doc.written_at, label).toBe(T0)
+    expect(doc.present, label).toBeUndefined()
+    expect(Object.keys(doc), label).toEqual(['schema', 'written_at', 'windows'])
+  }
+})
+
+scenario('present: a session reading widens the set again after the app narrowed it', undefined, async (w, $) => {
+  // 桌面应用点 Refresh now 写出的快照（没有 5 小时窗口的套餐）：只有每周窗口，账号读数的 session_id 是 null。
+  w.files.set(
+    TARGET,
+    JSON.stringify({ schema: 1, written_at: T0 - 1000, windows: { seven_day: ow(57, R7, T0 - 1000, null) }, present: ['seven_day'] }),
+  )
+  await measure($, [lim('seven_day', 58, R7)])
+  expect(snap(w).present, 'a weekly-only reading leaves it narrow').toEqual(['seven_day'])
+  await measure($, [lim('five_hour', 12, R5), lim('seven_day', 59, R7)])
+  expect(snap(w).present, 'a live 5-hour reading widens it').toEqual(['five_hour', 'seven_day'])
+  await measure($, [lim('seven_day', 60, R7)])
+  expect(snap(w).present, 'a weekly-only reading does not narrow it again').toEqual(['five_hour', 'seven_day'])
+})
+
+scenario('present: a held 5-hour reading with a live reset time still widens the set', undefined, async (w, $) => {
+  // 放宽看的是账户此刻有 5 小时窗口，只看这条读数自己的 resets_at，不看合并取不取它的数，也不看合并后的窗口：
+  // 第三行里合并后留下的旧窗口早已过期，而新读数自己的重置时刻还没到。旧窗口的用量都是 40。
+  const cases: [string, number, number, number][] = [
+    // 标签、旧窗口的 resets_at、新读数的百分比、新读数的 resets_at
+    ['same period, lower percentage', R5, 30, R5],
+    ['earlier period than the stored window', R5 + 3600, 45, R5],
+    ['stored window expired, new reading in the same period', T0 - 30, 30, T0 + 60],
+  ]
+  for (const [label, storedResets, pct, resets] of cases) {
+    reset(w)
+    stage(w, { five_hour: ow(40, storedResets, T0 - 300, 'old-a'), seven_day: ow(55, R7, T0 - 300, 'old-b') })
+    w.files.set(TARGET, JSON.stringify({ ...JSON.parse(w.files.get(TARGET)!), present: ['seven_day'] }))
+    await measure($, [lim('five_hour', pct, resets), lim('seven_day', 56, R7)])
+    const doc = snap(w)
+    expect(lastLog(w).held, label).toEqual(['five_hour'])
+    expect(doc.windows.five_hour, label).toEqual(win(40, storedResets, T0 - 300, 'old-a'))
+    expect(doc.present, label).toEqual(['five_hour', 'seven_day'])
+  }
+})
+
+scenario('present: a spend_limit reading is never added to the set', undefined, async (w, $) => {
+  const cases: [string, unknown[], string[]][] = [
+    ['with a live 5-hour window', [lim('five_hour', 41, R5), lim('seven_day', 56, R7), lim('spend_limit', 12.5, R7)], ['five_hour', 'seven_day']],
+    ['without a 5-hour window', [lim('seven_day', 56, R7), lim('spend_limit', 12.5, R7)], ['seven_day']],
+  ]
+  for (const [label, reading, expected] of cases) {
+    reset(w)
+    stage(w, { seven_day: ow(55, R7, T0 - 300, 'old-b') })
+    w.files.set(TARGET, JSON.stringify({ ...JSON.parse(w.files.get(TARGET)!), present: ['seven_day'] }))
+    await measure($, reading)
+    const doc = snap(w)
+    expect(doc.present, label).toEqual(expected)
+    // 读数本身照常并进 windows，只是不进 present。
+    expect(doc.windows.spend_limit, label).toEqual(win(12.5, R7, T0, 'sess-new'))
+  }
+})
+
+scenario('present: a widened set keeps the other kinds in KINDS order', undefined, async (w, $) => {
+  // 文件里的顺序不影响结果；放宽后 five_hour 排在最前，其余 kind 照旧。
+  const cases: [string, string[], string[]][] = [
+    ['two kept kinds', ['seven_day', 'spend_limit'], ['five_hour', 'seven_day', 'spend_limit']],
+    ['kept kinds in reversed file order', ['spend_limit', 'seven_day'], ['five_hour', 'seven_day', 'spend_limit']],
+    ['only spend_limit kept', ['spend_limit'], ['five_hour', 'spend_limit']],
+  ]
+  for (const [label, kept, expected] of cases) {
+    reset(w)
+    stage(w, { seven_day: ow(55, R7, T0 - 300, 'old-b') })
+    w.files.set(TARGET, JSON.stringify({ ...JSON.parse(w.files.get(TARGET)!), present: kept }))
+    await measure($, [lim('five_hour', 41, R5), lim('seven_day', 56, R7)])
+    expect(snap(w).present, label).toEqual(expected)
+  }
+})
+
+scenario('present: session.start widens the set the same way as session.measure', undefined, async (w, $) => {
+  stage(w, { seven_day: ow(55, R7, T0 - 300, 'old-b') })
+  w.files.set(TARGET, JSON.stringify({ ...JSON.parse(w.files.get(TARGET)!), present: ['seven_day'] }))
+  w.usageLimits = [lim('five_hour', 30, R5), lim('seven_day', 56, R7)]
+  await start($)
+  expect(snap(w).present).toEqual(['five_hour', 'seven_day'])
 })
 
 scenario('merge 3: same period, new >= old takes new (resets_at from new)', undefined, async (w, $) => {
@@ -642,7 +823,8 @@ scenario('measure: file layout is 2-space JSON with the contract field order', u
   const obj = JSON.parse(text)
   expect(text).toBe(JSON.stringify(obj, null, 2))
   expect(Object.keys(obj)).toEqual(['schema', 'written_at', 'windows'])
-  // 会话读数不定义账户窗口集合：这个字段只由桌面应用的账号卡片（Refresh now）写。
+  // 这条用例没有旧快照：会话读数不会新建 present，新建只在 Refresh now；会话读数只会在旧快照已有 present 时
+  // 把 five_hour 加回去（见 present: 那组用例）。
   expect(obj.present).toBeUndefined()
   expect(Object.keys(obj.windows)).toEqual(['five_hour', 'seven_day', 'spend_limit'])
   for (const k of Object.keys(obj.windows)) {
@@ -2926,6 +3108,23 @@ appScenario('app flow: a plan without a 5-hour window records only the weekly ki
   expect(doc.windows.seven_day).toEqual(win(57, R7, TICK1, null))
   expect(doc.windows.five_hour, 'no 5-hour window is invented').toBeUndefined()
   expect(appLog(a)[0]?.kept).toBe(1)
+})
+
+// 收窄只由 Refresh now 决定，但之后会话读数带着未到重置时刻的 five_hour，就把它加回来（见 writeMerged）。
+appScenario('app flow: a session reading widens the set that a narrowing Refresh now wrote', async (a, $) => {
+  // 没有 5 小时窗口的套餐：账号卡片只列每周窗口。
+  const payload = appPayload()
+  payload.plan.windows = payload.plan.windows.filter((item) => !item.label.includes('5-hour'))
+  a.mcp.ccd_session_mgmt = textResult(payload)
+  await boot(a, $)
+  stageRequest(a, 'req1')
+  await tick(a)
+  expect(JSON.parse(a.files.get(TARGET) ?? 'null').present, 'the card narrows the set').toEqual(['seven_day'])
+  await measure($, [lim('five_hour', 12, R5), lim('seven_day', 58, R7)])
+  const doc = JSON.parse(a.files.get(TARGET) ?? 'null')
+  expect(doc.present, 'a live 5-hour reading widens it').toEqual(['five_hour', 'seven_day'])
+  expect(doc.windows.five_hour).toEqual(win(12, R5, TICK1, 'sess-new'))
+  expect(doc.windows.seven_day).toEqual(win(58, R7, TICK1, 'sess-new'))
 })
 
 appScenario('app flow: the same request id is not handled on later periods', async (a, $) => {

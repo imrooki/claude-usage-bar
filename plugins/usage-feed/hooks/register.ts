@@ -21,10 +21,16 @@
 //    <dataDir>/<SNAPSHOT_FILE>（用量快照）、<dataDir>/<EVENTS_FILE>（事件日志）、
 //    <dataDir>/<REQUEST_FILE>（小窗写的刷新请求，只读）、<dataDir>/<ACK_FILE>（确认，本插件写）。
 //    用量快照除 schema、written_at、windows 外还带一个 present 数组：账户当前有哪几种窗口
-//    （按 KINDS 顺序）。它只由桌面应用的账号卡片定义，也就是只在 Refresh now 时更新；会话读数的
-//    rateLimits 可能还带着旧套餐的窗口，不能让它来回改这个字段。合并只增不删，套餐去掉 5 小时
-//    窗口后旧值仍留在 windows 里，小窗靠 present 决定画哪几行；present 缺失时（旧版插件写的快照）
-//    小窗两种窗口都画。
+//    （按 KINDS 顺序，空列表不写出）。新建和收窄只在 Refresh now 时发生：按桌面应用账号卡片列出的窗口
+//    整体重写，能收窄（套餐没有 5 小时窗口），也能恢复两行。会话读数（session.start 与 session.measure）
+//    沿用旧快照里的 present，只在一种情形下改它：旧快照已有合法的 present 且缺 five_hour，而这次读数带着
+//    resets_at 晚于 now 的 five_hour，就把 five_hour 加回去（见 widenPresent）。它不新建、不收窄，不加
+//    seven_day 与 spend_limit，也不看合并后的 windows 和旧快照里已存的 five_hour。理由：未到重置时刻的
+//    five_hour 说明账户此刻有 5 小时窗口，小窗不必等 Refresh now 就恢复两行；而会话读数的 rateLimits
+//    可能还带着旧套餐的窗口，所以只单向放宽。已知局限：套餐刚去掉 5 小时窗口时，会话读数里旧套餐的
+//    five_hour 在它的重置时刻之前，仍可能把 present 放宽回两行，下一次 Refresh now 再收窄。
+//    合并只增不删，套餐去掉 5 小时窗口后旧值仍留在 windows 里，小窗靠 present 决定画哪几行；
+//    present 缺失时（旧版插件写的快照）小窗两种窗口都画。
 //    不碰进程、模型、提示、工具、子代理、命令、界面、store、state、网络，
 //    不读写凭证、环境变量、设置文件。
 //    读进来的文本先看长度再 JSON.parse：用量快照超过 MAX_SNAPSHOT_CHARS、事件日志超过 MAX_EVENTS_CHARS、
@@ -578,6 +584,19 @@ const tidyEvents = (list: unknown[]): unknown[] => {
   return out
 }
 
+// 会话读数对 present 的放宽：旧 present（kept）是缺 five_hour 的非空列表，而这次会话读数带着未到重置时刻的 five_hour
+// （resets_at 严格晚于 now，单位秒）时，把 five_hour 加回去，其余 kind 原样保留、顺序仍按 KINDS。
+// 判据只看这次的读数 fresh：不看合并后的 windows，也不看旧快照里已存的 five_hour（那是套餐变更前的历史值，不能拿来放宽）；
+// 这条读数在合并里被挡住（held）也照样算数，因为看的是"账户此刻有 5 小时窗口"，不是"合并取没取它的数"。
+// kept 为 null（缺失或无效）时原样返回 null，不创建；只放宽 five_hour，seven_day 与 spend_limit 都不参与，
+// 也不会因为 fresh 缺某个 kind 就删掉 kept 里的 kind。
+const widenPresent = (kept: Kind[] | null, fresh: Windows<Fresh>, now: number): Kind[] | null => {
+  if (kept === null || kept.includes('five_hour')) return kept
+  const five = fresh.five_hour
+  if (five === undefined || !(five.resets_at > now)) return kept
+  return KINDS.filter((kind) => kept.includes(kind) || kind === 'five_hour')
+}
+
 // 读旧快照、按 mergeFn 合并、整体写回：feed 与 refreshFromApp 共用，引擎调用的顺序是 读、写。
 // 读不出当作没有旧快照；写失败不抛出，由返回值的 failed 告诉调用方。held 在两种情形下都返回。
 // 时钟与会话 id 由调用方先读好再传进来，顺序在调用方那边决定（mergeApp 不用会话 id）。
@@ -597,10 +616,11 @@ const writeMerged = async (
     // 不存在或读不了：当作没有已有快照。
   }
   const merged = mergeFn(readStored(existing), fresh, now, sessionId)
-  // present 只由桌面应用的账号卡片定义（点 Refresh now 时才问它）。会话读数的 rateLimits
-  // 可能还带着旧套餐的窗口，两个源各自写会让小窗在单行和两行之间来回跳，所以这里只沿用旧值。
-  // null 表示这次不定义：旧快照里有就照抄，没有就不写（旧版小窗两种窗口都画）。
-  const keptPresent = present === null ? readPresent(existing) : present
+  // 会话读数带着未到重置时刻的 five_hour，说明账户此刻有 5 小时窗口，可以把它加回 present（见 widenPresent），
+  // 小窗不必等用户点 Refresh now 就恢复成两个窗口。会话读数的 rateLimits 也可能还带着旧套餐的窗口，
+  // 所以会话读数只放宽、不收窄；收窄仍只由桌面应用的账号卡片决定（点 Refresh now 时才问它）。
+  // null 表示这次不定义：旧快照里有就沿用（可能被放宽），没有就不写（旧版小窗两种窗口都画）。
+  const keptPresent = present === null ? widenPresent(readPresent(existing), fresh, now) : present
   const doc: Record<string, unknown> = { schema: 1, written_at: now, windows: merged.windows }
   if (keptPresent !== null && keptPresent.length > 0) doc.present = keptPresent
   try {

@@ -452,8 +452,12 @@ def _window_pair(snapshot):
 def visible_kinds(snapshot):
     """快照要求画出的窗口，按 WINDOW_KINDS 顺序。
 
-    没有 "present"（旧版插件写的快照）或字段不可信时两个都画，行为与改动前相同；
-    否则只画账户确实有的窗口：Ultra 这类没有 5 小时窗口的套餐就只留每周一条。
+    present 的来源因提供方而异：Claude 的由插件写进 usage.json，读取时经 _parse_present
+    校验，新快照缺这个字段时 SnapshotReader 沿用上一次的值；Codex 的由
+    parse_codex_rate_limits 从当前这条限额记录推出，CodexReader 不沿用旧值。
+    没有 "present"（旧版插件写的快照，或 Codex 记录里的窗口种类无法确定）或字段不可信时
+    两个都画，缺失的读数仍占一行，行为与改动前相同；否则只画账户确实有的窗口：Ultra 这类
+    没有 5 小时窗口的套餐就只留每周一条，Codex 只有每周窗口的套餐同理。
     """
     present = snapshot.get("present") if snapshot else None
     if not present:
@@ -569,8 +573,9 @@ def build_display(snapshot, now, theme, scale, height, codex=None, codex_availab
     scale 与高度推出，放进元组是为了让尺寸变化也触发重绘。
     codex_available 为假时只画 Claude，结果与原来相同。为真时左 Claude、右 Codex；
     两边都没有任何窗口时仍是无数据。
-    Claude 的行数由快照的 present 决定（见 visible_kinds）：套餐没有 5 小时窗口时只有
-    一周一行，双栏里也只是那一块少一行，两块各自把行在可用高度里等分。
+    Claude 和 Codex 都按各自快照的 present 决定行数，也只用画出的窗口计算年龄文字
+    （见 visible_kinds）。Codex 的 present 来自当前限额记录；只有每周窗口时只画 7d，
+    两块仍各自在可用高度里等分各自的行。
     ages、captions 按提供方各一条（下标 0 是 Claude，1 是 Codex）；全空时存成 ()。
     有反馈文字时优先显示它，否则才显示年龄文字。nodata 没有进度条行可挂年龄文字，
     只保留反馈文字（单栏取 Claude 的；双栏两侧都没有窗口时 read error 优先，否则取
@@ -596,17 +601,18 @@ def build_display(snapshot, now, theme, scale, height, codex=None, codex_availab
         return _nodata_display(
             theme, scale, height,
             _nodata_caption((_caption_at(captions, 0), _caption_at(captions, 1))), skin)
+    codex_kinds = visible_kinds(codex)
     blocks, offset = [], 0
     for tag, (block_five, block_seven, kinds) in zip(PROVIDER_TAGS, (
             (five, seven, claude_kinds),
-            (codex_five, codex_seven, WINDOW_KINDS))):
+            (codex_five, codex_seven, codex_kinds))):
         block_rows = _with_fills(_metric_rows(block_five, block_seven, now, kinds), fills, offset)
         offset += len(block_rows)
         blocks.append(BlockView(tag, block_rows))
     blocks = tuple(blocks)
     ages = (
         _age_text(five, seven, now, claude_kinds),
-        _age_text(codex_five, codex_seven, now),
+        _age_text(codex_five, codex_seven, now, codex_kinds),
     )
     caption_pair = (_caption_at(captions, 0), _caption_at(captions, 1))
     width = display_width("dual", scale, height)
@@ -619,11 +625,12 @@ def build_rings_display(snapshot, now, theme, scale, height, codex=None, codex_a
                         skin=DEFAULT_SKIN, fills=None, captions=None):
     """把每个提供方的读数保留在圆环与文字块里；缺失读数仍有轨道。
 
-    只有一种窗口的提供方只画一个环（用最外圈），文字块也只剩一行。
+    Claude 和 Codex 都按各自快照的 present 选窗口，Codex 的 present 来自当前限额记录。
+    只有一种窗口时只画一个环（用最外圈），文字块也只剩一行。
     """
     pairs = (_with_kinds(_window_pair(snapshot), visible_kinds(snapshot)),)
     if codex_available:
-        pairs += (_with_kinds(_window_pair(codex), WINDOW_KINDS),)
+        pairs += (_with_kinds(_window_pair(codex), visible_kinds(codex)),)
     blocks = []
     offset = 0
     for index, (pair_five, pair_seven, kinds) in enumerate(pairs):
@@ -1063,6 +1070,7 @@ EXTRA_SAMPLE_STATES = (
     "caption_nodata", "caption_nodata_error", "dual_caption_all_nodata",
     "dual_caption_asking", "dual_caption_cooldown", "dual_caption_ping_failed",
     "caption_asking", "caption_no_session", "dual_caption_app_no_limits",
+    "dual_codex_weekly_only",
 )
 EXTRA_DUAL_SAMPLE_STATES = (
     "dual_stale_both", "dual_stale_claude",
@@ -1070,6 +1078,7 @@ EXTRA_DUAL_SAMPLE_STATES = (
     "dual_caption_all_nodata",
     "dual_caption_asking", "dual_caption_cooldown", "dual_caption_ping_failed",
     "dual_caption_app_no_limits",
+    "dual_codex_weekly_only",
 )
 ALL_SAMPLE_STATES = SAMPLE_STATES + EXTRA_SAMPLE_STATES
 SHEET_BACKGROUNDS = (
@@ -1105,7 +1114,8 @@ def _sample_snapshot(name, now):
                 "seven_day": win(55, resets_7d)}
     if name in ("dual_green", "dual_codex_reset",
                 "dual_caption_asking", "dual_caption_cooldown",
-                "dual_caption_ping_failed", "dual_caption_app_no_limits"):
+                "dual_caption_ping_failed", "dual_caption_app_no_limits",
+                "dual_codex_weekly_only"):
         # 左侧 Claude：与 green 样张相同
         return {"five_hour": win(30), "seven_day": win(10, resets_7d)}
     if name == "dual_mixed":
@@ -1170,6 +1180,8 @@ def _sample_codex_snapshot(name, now):
         return {"five_hour": win(30), "seven_day": win(10, resets_7d)}
     if name == "dual_caption_all_nodata":
         return None
+    if name == "dual_codex_weekly_only":
+        return {"five_hour": None, "seven_day": win(36, resets_7d), "present": ("seven_day",)}
     raise ValueError("unknown sample state: %s" % name)
 
 

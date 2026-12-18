@@ -2081,16 +2081,16 @@ class AppSampleTests(unittest.TestCase):
     NAMES = ("caption_asking", "caption_no_session", "dual_caption_app_no_limits")
 
     def test_new_samples_are_appended_and_old_indexes_stay(self):
-        self.assertEqual(widget.ALL_SAMPLE_STATES[-3:], self.NAMES)
-        self.assertEqual(widget.EXTRA_SAMPLE_STATES[-3:], self.NAMES)
+        self.assertEqual(widget.ALL_SAMPLE_STATES[26:29], self.NAMES)
+        self.assertEqual(widget.EXTRA_SAMPLE_STATES[15:18], self.NAMES)
         indexes = [widget.ALL_SAMPLE_STATES.index(name) + 1 for name in self.NAMES]
         self.assertEqual(indexes, [27, 28, 29])
-        self.assertEqual(len(widget.ALL_SAMPLE_STATES), 29)
+        self.assertEqual(len(widget.ALL_SAMPLE_STATES), 30)
         previous = (
             "dual_caption_asking", "dual_caption_cooldown", "dual_caption_ping_failed")
         previous_indexes = [widget.ALL_SAMPLE_STATES.index(name) + 1 for name in previous]
         self.assertEqual(previous_indexes, [24, 25, 26])
-        self.assertEqual(widget.EXTRA_DUAL_SAMPLE_STATES[-1], "dual_caption_app_no_limits")
+        self.assertEqual(widget.EXTRA_DUAL_SAMPLE_STATES[8], "dual_caption_app_no_limits")
         self.assertNotIn("caption_asking", widget.EXTRA_DUAL_SAMPLE_STATES)
         self.assertNotIn("caption_no_session", widget.EXTRA_DUAL_SAMPLE_STATES)
         self.assertEqual(

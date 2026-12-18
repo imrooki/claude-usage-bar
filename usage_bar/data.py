@@ -231,6 +231,7 @@ class SnapshotReader:
 # ---------------------------------------------------------------------------
 # Codex rate limits (read-only)
 # 只读本地会话日志尾部的 rate_limits。用户提示行不解析、不保存、不写入原因。
+# 只有当前记录明确只有一种窗口时，快照才带上 present。
 # ---------------------------------------------------------------------------
 
 CODEX_SCAN_DAYS = 14
@@ -278,6 +279,17 @@ def _unix_from_iso(value):
         return None
 
 
+def _codex_window_kind(window_minutes):
+    """按时长识别明确的窗口种类；无法识别时返回 None。"""
+    minutes = _finite(window_minutes)
+    if minutes is not None:
+        try:
+            return CODEX_WINDOW_KEYS.get(int(minutes))
+        except (OverflowError, ValueError):
+            pass
+    return None
+
+
 def _codex_window(raw, observed_at, default_key):
     """解析 primary 或 secondary。无效返回 (None, None)。"""
     if not isinstance(raw, dict):
@@ -294,21 +306,17 @@ def _codex_window(raw, observed_at, default_key):
         resets = observed_at + delta
     if resets <= 0:
         return None, None
-    key = default_key
-    minutes = _finite(raw.get("window_minutes"))
-    if minutes is not None:
-        try:
-            mapped = CODEX_WINDOW_KEYS.get(int(minutes))
-        except (OverflowError, ValueError):
-            mapped = None
-        if mapped is not None:
-            key = mapped
+    key = _codex_window_kind(raw.get("window_minutes")) or default_key
     stamped = observed_at if observed_at is not None else 0.0
     return key, Win(pct, resets, stamped)
 
 
 def parse_codex_rate_limits(line_text):
-    """解析一行日志。不是 token_count，或两个窗口都无效时返回 None。"""
+    """解析一行日志。不是 token_count，或两个窗口都无效时返回 None。
+
+    只有一个有效且能按时长识别的窗口、另一位置缺失或为 null 时，
+    才用 present 元组标明该记录只有这一种窗口。
+    """
     try:
         doc = json.loads(line_text)
     except (ValueError, RecursionError):
@@ -326,12 +334,24 @@ def parse_codex_rate_limits(line_text):
         return None
     observed_at = _unix_from_iso(doc.get("timestamp"))
     snapshot = {"five_hour": None, "seven_day": None}
+    known_kinds = []
+    uncertain = False
     for name, default_key in (("primary", "five_hour"), ("secondary", "seven_day")):
-        key, win = _codex_window(limits.get(name), observed_at, default_key)
+        raw = limits.get(name)
+        if raw is None:
+            continue
+        key, win = _codex_window(raw, observed_at, default_key)
         if key in snapshot and win is not None:
             snapshot[key] = win
+            if _codex_window_kind(raw.get("window_minutes")) is not None:
+                known_kinds.append(key)
+                continue
+        uncertain = True
     if snapshot["five_hour"] is None and snapshot["seven_day"] is None:
         return None
+    # 按位置计数，不去重：两个位置即使映射到同一种，也不收窄。
+    if not uncertain and len(known_kinds) == 1:
+        snapshot["present"] = tuple(known_kinds)
     return snapshot
 
 

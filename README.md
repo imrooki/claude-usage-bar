@@ -34,7 +34,7 @@ A small transparent widget that keeps your **allowance remaining** in view — t
 
 **Percentages mean remaining, not used.** A full bar means plenty of allowance. The colour moves from green through teal, blue, and purple toward red as the allowance runs out. In Rings, the **inner ring is 5h** and the **outer ring is 7d**.
 
-**Plans without a 5-hour window** (for example Ultra) show only the weekly figure: one bar in Full bar, one ring in Rings. The widget follows the windows your account's usage card reports, so a plan change needs no setting. After switching to such a plan, click **Refresh now** once so the widget drops the 5-hour row; when you switch back, the 5-hour row returns by itself at the next Code session reading that carries a live 5-hour window (or at once with **Refresh now**).
+**Plans without a 5-hour window** (for example Ultra) show only the weekly figure: one bar in Full bar, one ring in Rings. The widget follows the windows your account's usage card reports, so a plan change needs no setting. After switching to such a plan, click **Refresh now** once so the widget drops the 5-hour row; when you switch back, the 5-hour row returns by itself at the next Code session reading that carries a live 5-hour window (or at once with **Refresh now**). The Codex block does the same without a click: when the newest Codex rate-limit record names only a weekly window, it shows one weekly row, and both rows come back once a newer record carries both windows again.
 
 <details>
 <summary><strong>Progress-bar skins: Neon Minimal and Mecha Tech</strong></summary>

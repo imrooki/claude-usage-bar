@@ -42,6 +42,7 @@ MENU_SKIN_MECHA = 5
 MENU_STYLE_AUTO = 6
 MENU_STYLE_BAR = 7
 MENU_STYLE_RINGS = 8
+MENU_LEFT = 9
 # 皮肤子菜单里的勾选项：(皮肤名, 命令号)。皮肤名取自数据层的 SKINS。
 SKIN_MENU_ITEMS = ((SKIN_NEON, MENU_SKIN_NEON), (SKIN_MECHA, MENU_SKIN_MECHA))
 STYLE_MENU_ITEMS = (
@@ -54,6 +55,7 @@ MENU_SKIN_SUBMENU = -1
 MENU_STYLE_SUBMENU = -2
 MENU_ITEMS = (
     (MENU_REFRESH, "Refresh now"),
+    (MENU_LEFT, "Snap to left"),
     (MENU_SNAP, "Snap to tray"),
     (0, None),
     (MENU_STYLE_SUBMENU, "Display"),

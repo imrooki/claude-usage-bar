@@ -37,6 +37,7 @@ ERROR_LOG_NAME = "widget_error.log"
 POS_FILE_NAME = "widget_pos.json"
 POS_SCHEMA = 2
 MODE_AUTO = "auto"
+MODE_LEFT = "left"
 MODE_MANUAL = "manual"
 
 SKIN_FILE_NAME = "widget_skin.json"
@@ -1135,7 +1136,7 @@ def load_position(path):
     """读位置文件，返回 (mode, offset)。
 
     读不到、坏了、schema 不是 2、mode 不认识、手动模式却没有可用的 offset，都当作
-    自动模式并取缺省 offset；只有 mode 为 auto 的文件会保留它存着的 offset（上一次
+    左对齐并取缺省 offset；左对齐和托盘模式会保留它存着的 offset（上一次
     手动拖动的位置，下次再拖动前不起作用）。
     """
     try:
@@ -1143,11 +1144,11 @@ def load_position(path):
             raw = handle.read(4096)
         doc = json.loads(raw.decode("utf-8-sig"))
     except (OSError, ValueError, RecursionError):
-        return MODE_AUTO, DEFAULT_OFFSET
+        return MODE_LEFT, DEFAULT_OFFSET
     if not isinstance(doc, dict):
-        return MODE_AUTO, DEFAULT_OFFSET
+        return MODE_LEFT, DEFAULT_OFFSET
     if not _schema_is(doc, POS_SCHEMA):
-        return MODE_AUTO, DEFAULT_OFFSET
+        return MODE_LEFT, DEFAULT_OFFSET
     value = _finite(doc.get("offset_from_right"))
     offset = DEFAULT_OFFSET
     if value is not None:
@@ -1155,9 +1156,9 @@ def load_position(path):
     mode = doc.get("mode")
     if mode == MODE_MANUAL and value is not None:
         return MODE_MANUAL, offset
-    if mode == MODE_AUTO:
-        return MODE_AUTO, offset
-    return MODE_AUTO, DEFAULT_OFFSET
+    if mode in (MODE_LEFT, MODE_AUTO):
+        return mode, offset
+    return MODE_LEFT, DEFAULT_OFFSET
 
 
 def save_position(data_dir, mode, offset):

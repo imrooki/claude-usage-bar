@@ -23,6 +23,7 @@ from usage_bar.data import (
     CodexPinger,
     CodexReader,
     MODE_AUTO,
+    MODE_LEFT,
     MODE_MANUAL,
     POS_FILE_NAME,
     SKIN_FILE_NAME,
@@ -72,6 +73,7 @@ from usage_bar.win32 import (
     MENU_SKIN_MECHA,
     MENU_SKIN_NEON,
     MENU_SNAP,
+    MENU_LEFT,
     MENU_STYLE_AUTO,
     MENU_STYLE_BAR,
     MENU_STYLE_RINGS,
@@ -687,7 +689,8 @@ class WidgetApp:
             skin=self.skin)
         tray = self.w32.tray_notify_rect() if (
             self.mode == MODE_AUTO or (self.probe is not None and self.style != STYLE_BAR)) else None
-        gap = self._available_gap(tray, scale)
+        # The gap beside the tray only describes the right side of the taskbar.
+        gap = rect[2] - rect[0] if self.mode == MODE_LEFT else self._available_gap(tray, scale)
         if not isinstance(tray, tuple) or len(tray) != 4:
             tray = None
         margin = scaled(AUTO_FIT_MARGIN, scale)
@@ -1277,8 +1280,8 @@ class WidgetApp:
             self.w32.post_quit()
         if command == MENU_REFRESH:
             self._refresh_now(before)
-        elif command == MENU_SNAP:
-            self.mode = MODE_AUTO
+        elif command in (MENU_LEFT, MENU_SNAP):
+            self.mode = MODE_LEFT if command == MENU_LEFT else MODE_AUTO
             self._save_position()
             self.refresh_view()
         elif command in SKIN_COMMANDS:

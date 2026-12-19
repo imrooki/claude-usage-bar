@@ -207,6 +207,14 @@ class DragTests(unittest.TestCase):
         self.app.on_right_up()
         self.app.w32.track_menu.assert_not_called()
 
+    def test_snap_left_after_drag_keeps_saved_offset(self):
+        self.app.mode = widget.MODE_MANUAL
+        self.app.offset = 298
+        self.app.w32.track_menu.return_value = widget.MENU_LEFT
+        self.app.on_right_up()
+        self.assertEqual(self.app.mode, widget.MODE_LEFT)
+        self.save.assert_called_once_with(self.data_dir, widget.MODE_LEFT, 298)
+
     def test_snap_to_tray_returns_to_auto_and_keeps_the_stored_offset(self):
         self.app.mode = widget.MODE_MANUAL
         self.app.offset = 260

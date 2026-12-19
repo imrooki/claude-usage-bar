@@ -20,6 +20,7 @@ from usage_bar.data import (
     CAPTION_READ_ERROR,
     DEFAULT_OFFSET,
     DEFAULT_SKIN,
+    MODE_LEFT,
     MODE_MANUAL,
     SKINS,
     WINDOW_KINDS,
@@ -679,14 +680,13 @@ def right_edge_x(taskbar_rect, scale, mode, offset, tray_rect):
 def compute_layout(taskbar_rect, edge, scale, width, mode, offset, tray_rect=None):
     """返回小窗 (x, y, w, h)；任务栏不在底部或顶部时返回 None（调用方隐藏小窗）。
 
-    taskbar_rect = (left, top, right, bottom)，offset 是逻辑像素。右边缘是锚点，
-    宽度变化只向左展开；最后把 x 夹在任务栏矩形之内。
+    默认贴住任务栏左边缘，向右展开。手动和托盘模式按右边缘定位。
     """
     if edge not in SUPPORTED_EDGES:
         return None
     left, top, right, bottom = taskbar_rect
     height = window_height(taskbar_rect, scale)
-    x = right_edge_x(taskbar_rect, scale, mode, offset, tray_rect) - width
+    x = left if mode == MODE_LEFT else right_edge_x(taskbar_rect, scale, mode, offset, tray_rect) - width
     x = max(left, min(x, right - width))
     y = top + ((bottom - top) - height) // 2
     return x, y, width, height

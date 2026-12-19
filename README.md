@@ -17,7 +17,7 @@ A small transparent widget that keeps your **allowance remaining** in view — t
 ## At a glance
 
 - **Two providers, one place.** Claude usage from the included Claude Code plugin; optional Codex usage from local session logs.
-- **Transparent and unobtrusive.** Sits beside the notification area, follows the tray, and hides for full-screen apps or an auto-hidden taskbar.
+- **Position.** Starts at the far left of the taskbar unless a position is saved. Hides for full-screen apps or an auto-hidden taskbar.
 - **Full bars or compact rings.** Auto fits the layout to the available taskbar space; either mode can also be pinned manually.
 - **Readable at a glance.** Remaining percentages, reset times, and grey stale readings with an age label.
 - **Local-first.** No credential scraping and no background account requests. Optional click-to-refresh requests are explained [below](#refresh-and-privacy).
@@ -28,7 +28,7 @@ A small transparent widget that keeps your **allowance remaining** in view — t
 
 | Mode | Behaviour |
 |---|---|
-| **Auto (fit taskbar)** — default | Full bars when there is room, rings when the taskbar gets crowded, hidden if neither fits. |
+| **Auto (fit taskbar)** — default | Fits bars or rings to the taskbar width when snapped left, or the gap beside the tray otherwise. Hides if neither fits. |
 | **Full bar** | Always uses horizontal bars. |
 | **Rings** | Double rings plus the provider name, percentages, and reset times in a smaller footprint. |
 
@@ -140,7 +140,8 @@ Prefer assistant-guided setup? Use the [copyable deployment prompt](docs/AI_SETU
 | Action | Result |
 |---|---|
 | Drag sideways | Move the widget; the position is saved. |
-| Right-click → **Snap to tray** | Restore automatic positioning beside the system tray. |
+| Right-click → **Snap to left** | Return to the left edge of the taskbar. |
+| Right-click → **Snap to tray** | Follow the system tray. |
 | Right-click → **Display** | Choose Auto, Full bar, or Rings. |
 | Right-click → **Progress Bar Skin** | Choose Neon Minimal or Mecha Tech for full bars. |
 | Right-click → **Refresh now** | Re-read local sources and, unless disabled, request fresh account readings. See the cost and privacy notes below. |
@@ -202,7 +203,7 @@ The plugin's troubleshooting log is `data/usage-feed-events.json`. Look for `ses
 
 ### Known limitations
 
-- Only the **primary** taskbar is supported. The widget sits beside the tray, not inside it, and **cannot reserve taskbar space**.
+- Only the **primary** taskbar is supported. The widget **cannot reserve taskbar space**. If it covers left-aligned icons, drag it or choose **Snap to tray**.
 - Auto hides the widget when even compact rings do not fit. If UI Automation is unavailable, Auto falls back to taskbar alignment: rings for centred buttons, full bars for left alignment.
 - The widget hides while an ordinary app covers an entire display on any monitor, or while the taskbar is set to auto-hide.
 - After its context menu closes, keyboard focus stays on the widget until you click another window.

@@ -138,6 +138,12 @@ def _get_element(array, index, result):
     _check(hr, "GetElement")
 
 
+def button_group_right(children):
+    """TaskbarFrame can expose tray icons alongside the application buttons."""
+    return rightmost(rect for automation_id, rect in children
+                     if automation_id != "SystemTrayIcon")
+
+
 def query_group_right(hwnd):
     """Read TaskbarFrame's immediate children, balancing COM on this thread.
 
@@ -177,7 +183,7 @@ def query_group_right(hwnd):
                 return None
             children = _owned(stack)
             _find_all(frame, TREE_SCOPE_CHILDREN, condition, children)
-            rects = []
+            items = []
             for index in range(_length(children)):
                 with _interface() as element:
                     _get_element(children, index, element)
@@ -187,8 +193,9 @@ def query_group_right(hwnd):
                     hr = _call(element, 43, ctypes.c_long, ctypes.POINTER(wintypes.RECT))(
                         element, ctypes.byref(rect))
                     _check(hr, "get_CurrentBoundingRectangle")
-                    rects.append((rect.left, rect.top, rect.right, rect.bottom))
-            return rightmost(rects)
+                    bounds = (rect.left, rect.top, rect.right, rect.bottom)
+                    items.append((_automation_id(element, oleaut32), bounds))
+            return button_group_right(items)
     finally:
         ole32.CoUninitialize()
 

@@ -136,12 +136,12 @@ class ErrorLogTests(TempDirTestCase):
 
 
 class LoadPositionTests(TempDirTestCase):
-    default = (widget.MODE_AUTO, widget.DEFAULT_OFFSET)
+    default = (widget.MODE_LEFT, widget.DEFAULT_OFFSET)
 
-    def test_missing_file_defaults_to_auto_at_the_default_offset(self):
+    def test_missing_file_defaults_to_left_at_the_default_offset(self):
         self.assertEqual(widget.load_position(self.path), self.default)
 
-    def test_unreadable_or_non_object_files_default_to_auto(self):
+    def test_unreadable_or_non_object_files_default_to_left(self):
         for raw in (b"{not json", b"", b"[1, 2]", b'"manual"', b"\xff\xfe\x00"):
             with self.subTest(raw=raw):
                 self.write_bytes(raw)
@@ -158,7 +158,7 @@ class LoadPositionTests(TempDirTestCase):
         self.write_bytes(b'{"schema": 2, "mode": "manual", "offset_from_right": 260}')
         self.assertEqual(widget.load_position(self.path), (widget.MODE_MANUAL, 260))
 
-    def test_manual_without_a_usable_offset_becomes_auto(self):
+    def test_manual_without_a_usable_offset_becomes_left(self):
         cases = (
             b'{"schema": 2, "mode": "manual"}',
             b'{"schema": 2, "mode": "manual", "offset_from_right": true}',
@@ -175,9 +175,9 @@ class LoadPositionTests(TempDirTestCase):
         self.write_bytes(b'{"schema": 2, "mode": "auto", "offset_from_right": 250}')
         self.assertEqual(widget.load_position(self.path), (widget.MODE_AUTO, 250))
         self.write_bytes(b'{"schema": 2, "mode": "auto"}')
-        self.assertEqual(widget.load_position(self.path), self.default)
+        self.assertEqual(widget.load_position(self.path), (widget.MODE_AUTO, widget.DEFAULT_OFFSET))
 
-    def test_unknown_mode_falls_back_to_auto_at_the_default_offset(self):
+    def test_unknown_mode_falls_back_to_left_at_the_default_offset(self):
         self.write_bytes(b'{"schema": 2, "mode": "diagonal", "offset_from_right": 250}')
         self.assertEqual(widget.load_position(self.path), self.default)
 

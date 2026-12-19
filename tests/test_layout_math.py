@@ -75,6 +75,13 @@ class WindowHeightTests(unittest.TestCase):
 
 
 class ComputeLayoutTests(unittest.TestCase):
+    def test_left_anchor_stays_fixed_when_width_changes(self):
+        taskbar = (-1920, 1032, 0, 1080)
+        for width in (258, 432):
+            layout = widget.compute_layout(taskbar, widget.ABE_BOTTOM, 1.25, width,
+                                           widget.MODE_LEFT, 298, None)
+            self.assertEqual(layout[0], taskbar[0])
+
     def test_bottom_taskbar_places_the_window_centred_vertically(self):
         self.assertEqual(
             widget.compute_layout(BOTTOM_TASKBAR, widget.ABE_BOTTOM, 1.0, 200,
